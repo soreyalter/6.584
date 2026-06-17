@@ -1,0 +1,7 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(ls -1 /d/Developer/MIT6.824/6.5840/src/main/*.go)"
+    ]
+  }
+}
