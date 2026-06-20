@@ -21,7 +21,7 @@ type ExampleReply struct {
 
 // Add your RPC definitions here.
 
-type GetTaskApply struct {
+type GetTaskApplyArgs struct {
 }
 
 type GetTaskError int
@@ -32,15 +32,17 @@ const (
 	Other
 )
 
-type GetTaskReply struct {
-	filename    string
-	errorStatus GetTaskError
+type GetTaskApplyReply struct {
+	TaskId      int
+	Filename    string
+	NReduce     int
+	ErrorStatus GetTaskError
 }
 
 type CompleteTaskRequest struct {
-	filename string
+	TaskId int
 }
 
 type CompleteTaskReply struct {
-	success bool
+	Success bool
 }

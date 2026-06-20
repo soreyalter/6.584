@@ -1,11 +1,14 @@
 package mr
 
 import (
+	"encoding/json"
 	"fmt"
 	"hash/fnv"
+	"io"
 	"log"
 	"net/rpc"
 	"os"
+	"sort"
 )
 
 // Map functions return a slice of KeyValue.
@@ -34,9 +37,48 @@ func Worker(
 	coordSockName = sockname
 
 	// Your worker implementation here.
+	taskId, filename, nReduce := CallApplyTask()
 
+	// read input file
+	file, err := os.Open(filename)
+	if err != nil {
+		log.Fatalf("cannot open %v", filename)
+	}
+	defer file.Close()
+
+	content, err := io.ReadAll(file)
+	if err != nil {
+		log.Fatalf("cannot read %v", filename)
+	}
+
+	//   [{"hello", "1"}, {"world", "1"}, {"hello", "1"}]
+	kva := mapf(filename, string(content))
+	sort.Sort(ByKey(kva))
+
+	fmt.Println("[Sort Ok]")
+
+	// prepare files in advance and store the file pointers
+	encoders := []*json.Encoder{}
+	for i := range 10 {
+		// mr-taskid-hash-[random]
+		bucketName := fmt.Sprintf("mr-%v-%v-", taskId, i)
+		fmt.Println(bucketName)
+		f, err := os.CreateTemp("./irtmp", bucketName)
+		if err != nil {
+			log.Fatalf("Cannot create bucket file %v", bucketName)
+		}
+		// encoders[hash]
+		encoders = append(encoders, json.NewEncoder(f))
+	}
+
+	for _, v := range kva {
+		hash := ihash(v.Key) % nReduce
+		encoders[hash].Encode(&v)
+	}
+
+	CallCompleteTask(taskId)
 	// uncomment to send the Example RPC to the coordinator.
-	CallExample()
+	// CallExample()
 
 }
 
@@ -67,13 +109,28 @@ func CallExample() {
 	}
 }
 
-func CallApplyTask() {
-	args := GetTaskApply{}
-	reply := GetTaskReply{}
+func CallApplyTask() (int, string, int) {
+	args := GetTaskApplyArgs{}
+	reply := GetTaskApplyReply{}
 
 	ok := call("Coordinator.AssignTask", &args, &reply)
 	if ok {
-		fmt.Printf("[Worker] Get Task filename: %v\n", reply.filename)
+		fmt.Printf("[Worker] Get taskId: %v\n", reply.TaskId)
+		return reply.TaskId, reply.Filename, reply.NReduce
+	} else {
+		fmt.Printf("call failed!\n")
+	}
+	return -1, "", -1
+}
+
+func CallCompleteTask(taskId int) {
+	args := CompleteTaskRequest{}
+	reply := CompleteTaskReply{}
+	args.TaskId = taskId
+
+	ok := call("Coordinator.CompleteTask", &args, &reply)
+	if ok {
+		fmt.Printf("[Worker] Complete taskId: %v\n", taskId)
 	} else {
 		fmt.Printf("call failed!\n")
 	}
@@ -96,3 +153,14 @@ func call(rpcname string, args interface{}, reply interface{}) bool {
 	log.Printf("%d: call failed err %v", os.Getpid(), err)
 	return false
 }
+
+type ByKey []KeyValue // ByKey 是一个命名类型，底层是 []mr.KeyValue 切片
+
+// --- 下面是 ByKey 实现 sort.Interface 的三个方法 ---
+
+func (a ByKey) Len() int { return len(a) }
+
+func (a ByKey) Swap(i, j int) { a[i], a[j] = a[j], a[i] }
+
+// Less 判断 a[i] 是否应该排在 a[j] 前面，这里是小于，所以 ai 小于 aj 那么 ai 就会排在前面
+func (a ByKey) Less(i, j int) bool { return a[i].Key < a[j].Key }

@@ -1,6 +1,7 @@
 package mr
 
 import (
+	"fmt"
 	"log"
 	"net"
 	"net/http"
@@ -18,13 +19,32 @@ const (
 	Finished
 )
 
+func (s TaskStatus) String() string {
+	switch s {
+	case Pending:
+		return "Pending"
+	case Running:
+		return "Running"
+	case Finished:
+		return "Finished"
+	default:
+		return fmt.Sprintf("Unknown stauts: %d", s)
+	}
+}
+
+type Task struct {
+	filename string
+	status   TaskStatus
+}
+
 type Coordinator struct {
 	// Your definitions here.
 	mu      sync.Mutex
 	total   int
 	dones   int
 	timeout time.Duration
-	taskMap map[string]TaskStatus
+	taskMap map[int]*Task
+	nReduce int
 }
 
 // Your code here -- RPC handlers for the worker to call.
@@ -52,21 +72,22 @@ func (c *Coordinator) server(sockname string) {
 	go http.Serve(l, nil)
 }
 
-func (c *Coordinator) AssignTask(args *GetTaskApply, reply *GetTaskReply) error {
+func (c *Coordinator) AssignTask(args *GetTaskApplyArgs, reply *GetTaskApplyReply) error {
+	fmt.Println("[Call Handler] Assigning Task...")
 	// lock
 	c.mu.Lock()
 	// make sure unlocked wherever the funcition returns or quit
 	defer c.mu.Unlock()
 
-	ok, filename := c.findPendingTask()
+	ok, id := c.findPendingTask()
 	// shift a task from c.pendings
 	if ok {
-		reply.filename = filename
-		c.taskMap[filename] = Running
-		c.mu.Unlock()
+		reply.TaskId = id
+		reply.Filename = c.taskMap[id].filename
+		reply.NReduce = c.nReduce
+		c.taskMap[id].status = Running
 	} else {
-		reply.errorStatus = NoIdle
-		c.mu.Unlock()
+		reply.ErrorStatus = NoIdle
 		return nil
 	}
 
@@ -76,31 +97,38 @@ func (c *Coordinator) AssignTask(args *GetTaskApply, reply *GetTaskReply) error 
 		time.Sleep(c.timeout)
 		c.mu.Lock()
 		defer c.mu.Unlock()
-		if status, ok := c.taskMap[filename]; ok && status == Running {
+		if task, ok := c.taskMap[id]; ok && task.status == Running {
 			// return to pending waiting for another worker
-			c.taskMap[filename] = Pending
-			c.mu.Unlock()
+			task.status = Pending
 		}
-		c.mu.Unlock()
 	}()
+
+	for i, f := range c.taskMap {
+		fmt.Printf("  %v, %v, %v\n", i, f.status, f.filename)
+	}
 
 	return nil
 }
 
 func (c *Coordinator) CompleteTask(args *CompleteTaskRequest, reply *CompleteTaskReply) error {
-	filename := args.filename
+	fmt.Println("[Call Handler] Completing Task...")
+	taskId := args.TaskId
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	if status, ok := c.taskMap[filename]; ok && status == Pending {
-		c.taskMap[filename] = Finished
+	if task, ok := c.taskMap[taskId]; ok && task.status == Running {
+		task.status = Finished
 		c.dones += 1
-		reply.success = true
+		reply.Success = true
 	} else {
-		reply.success = false
+		reply.Success = false
 	}
 
-	c.mu.Unlock()
+	fmt.Println("=== After Completed ===")
+
+	for i, f := range c.taskMap {
+		fmt.Printf("  %v, %v, %v\n", i, f.status, f.filename)
+	}
 	return nil
 }
 
@@ -116,13 +144,13 @@ func (c *Coordinator) Done() bool {
 	return ret
 }
 
-func (c *Coordinator) findPendingTask() (bool, string) {
-	for file, status := range c.taskMap {
-		if status == Pending {
-			return true, file
+func (c *Coordinator) findPendingTask() (bool, int) {
+	for id, input := range c.taskMap {
+		if input.status == Pending {
+			return true, id
 		}
 	}
-	return false, ""
+	return false, -1
 }
 
 // create a Coordinator.
@@ -135,10 +163,13 @@ func MakeCoordinator(sockname string, files []string, nReduce int) *Coordinator 
 	c.total = len(files)
 	c.dones = 0
 	c.timeout = 10 * time.Second
+	c.nReduce = nReduce
+
 	// init task map
-	c.taskMap = make(map[string]TaskStatus)
-	for _, f := range files {
-		c.taskMap[f] = Pending
+	c.taskMap = make(map[int]*Task)
+	for i, f := range files {
+		task := Task{f, Pending}
+		c.taskMap[i] = &task
 	}
 
 	c.server(sockname)
