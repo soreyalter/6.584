@@ -39,7 +39,8 @@ func Worker(
 	// Your worker implementation here.
 	taskId, filename, nReduce := CallApplyTask()
 
-	// read input file
+	// ===== Map ======
+	irPath := "./irtmp"
 	file, err := os.Open(filename)
 	if err != nil {
 		log.Fatalf("cannot open %v", filename)
@@ -55,25 +56,37 @@ func Worker(
 	kva := mapf(filename, string(content))
 	sort.Sort(ByKey(kva))
 
-	fmt.Println("[Sort Ok]")
-
 	// prepare files in advance and store the file pointers
-	encoders := []*json.Encoder{}
+	encoders := []*os.File{}
+	renameMap := []string{}
 	for i := range 10 {
 		// mr-taskid-hash-[random]
-		bucketName := fmt.Sprintf("mr-%v-%v-", taskId, i)
-		fmt.Println(bucketName)
-		f, err := os.CreateTemp("./irtmp", bucketName)
+		bucketName := fmt.Sprintf("mr-%v-%v", taskId, i)
+		renameMap = append(renameMap, bucketName)
+		f, err := os.CreateTemp(irPath, bucketName+"-")
 		if err != nil {
-			log.Fatalf("Cannot create bucket file %v", bucketName)
+			log.Fatalf("Create bucket file %v failed: %v", bucketName, err)
 		}
 		// encoders[hash]
-		encoders = append(encoders, json.NewEncoder(f))
+		encoders = append(encoders, f)
 	}
 
 	for _, v := range kva {
 		hash := ihash(v.Key) % nReduce
-		encoders[hash].Encode(&v)
+		err := json.NewEncoder(encoders[hash]).Encode(&v)
+		if err != nil {
+			log.Fatalf("Failed to encode: %v", err)
+		}
+	}
+
+	// close and rename the mr-taskid-hash-[random] files
+	for i := range 10 {
+		originPath := encoders[i].Name()
+		encoders[i].Close()
+		err := os.Rename(originPath, irPath+"/"+renameMap[i])
+		if err != nil {
+			log.Fatal("rename failed")
+		}
 	}
 
 	CallCompleteTask(taskId)

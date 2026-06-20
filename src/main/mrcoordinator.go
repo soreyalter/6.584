@@ -11,6 +11,7 @@ package main
 
 import (
 	"fmt"
+	"log"
 	"os"
 	"time"
 
@@ -18,6 +19,7 @@ import (
 )
 
 func main() {
+	log.SetFlags(log.Ldate | log.Ltime | log.Lshortfile)
 	if len(os.Args) < 3 {
 		fmt.Fprintf(os.Stderr, "Usage: mrcoordinator sockname inputfiles...\n")
 		os.Exit(1)
