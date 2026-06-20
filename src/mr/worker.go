@@ -25,15 +25,18 @@ func ihash(key string) int {
 var coordSockName string // socket for coordinator
 
 // main/mrworker.go calls this function.
-func Worker(sockname string, mapf func(string, string) []KeyValue,
-	reducef func(string, []string) string) {
+func Worker(
+	sockname string,
+	mapf func(string, string) []KeyValue,
+	reducef func(string, []string) string,
+) {
 
 	coordSockName = sockname
 
 	// Your worker implementation here.
 
 	// uncomment to send the Example RPC to the coordinator.
-	// CallExample()
+	CallExample()
 
 }
 
@@ -59,6 +62,18 @@ func CallExample() {
 	if ok {
 		// reply.Y should be 100.
 		fmt.Printf("reply.Y %v\n", reply.Y)
+	} else {
+		fmt.Printf("call failed!\n")
+	}
+}
+
+func CallApplyTask() {
+	args := GetTaskApply{}
+	reply := GetTaskReply{}
+
+	ok := call("Coordinator.AssignTask", &args, &reply)
+	if ok {
+		fmt.Printf("[Worker] Get Task filename: %v\n", reply.filename)
 	} else {
 		fmt.Printf("call failed!\n")
 	}

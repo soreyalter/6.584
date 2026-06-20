@@ -21,3 +21,26 @@ type ExampleReply struct {
 
 // Add your RPC definitions here.
 
+type GetTaskApply struct {
+}
+
+type GetTaskError int
+
+const (
+	Clear GetTaskError = iota
+	NoIdle
+	Other
+)
+
+type GetTaskReply struct {
+	filename    string
+	errorStatus GetTaskError
+}
+
+type CompleteTaskRequest struct {
+	filename string
+}
+
+type CompleteTaskReply struct {
+	success bool
+}
