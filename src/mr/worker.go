@@ -9,6 +9,7 @@ import (
 	"net/rpc"
 	"os"
 	"sort"
+	"time"
 )
 
 // Map functions return a slice of KeyValue.
@@ -35,61 +36,83 @@ func Worker(
 ) {
 
 	coordSockName = sockname
+	irPath := "./irtmp"
 
 	// Your worker implementation here.
-	taskId, filename, nReduce := CallApplyTask()
-
-	// ===== Map ======
-	irPath := "./irtmp"
-	file, err := os.Open(filename)
-	if err != nil {
-		log.Fatalf("cannot open %v", filename)
-	}
-	defer file.Close()
-
-	content, err := io.ReadAll(file)
-	if err != nil {
-		log.Fatalf("cannot read %v", filename)
-	}
-
-	//   [{"hello", "1"}, {"world", "1"}, {"hello", "1"}]
-	kva := mapf(filename, string(content))
-	sort.Sort(ByKey(kva))
-
-	// prepare files in advance and store the file pointers
-	encoders := []*os.File{}
-	renameMap := []string{}
-	for i := range 10 {
-		// mr-taskid-hash-[random]
-		bucketName := fmt.Sprintf("mr-%v-%v", taskId, i)
-		renameMap = append(renameMap, bucketName)
-		f, err := os.CreateTemp(irPath, bucketName+"-")
-		if err != nil {
-			log.Fatalf("Create bucket file %v failed: %v", bucketName, err)
+	for {
+		// Apply a task
+		reply := CallApplyTask()
+		if reply.Status == Clear {
+			fmt.Println("All tasks done.")
+			return
+		} else if reply.Status == NoIdle {
+			println("[Waiting] No idle tasks")
+			time.Sleep(10 * time.Second)
+			continue
 		}
-		// encoders[hash]
-		encoders = append(encoders, f)
-	}
 
-	for _, v := range kva {
-		hash := ihash(v.Key) % nReduce
-		err := json.NewEncoder(encoders[hash]).Encode(&v)
-		if err != nil {
-			log.Fatalf("Failed to encode: %v", err)
+		// 做map或者reduce任务
+		switch reply.Type {
+		case MapTask:
+			// ===== Map ======
+			file, err := os.Open(reply.Filename)
+			if err != nil {
+				log.Fatalf("cannot open %v", reply.Filename)
+			}
+			defer file.Close()
+
+			content, err := io.ReadAll(file)
+			if err != nil {
+				log.Fatalf("cannot read %v", reply.Filename)
+			}
+
+			//   [{"hello", "1"}, {"world", "1"}, {"hello", "1"}]
+			kva := mapf(reply.Filename, string(content))
+			sort.Sort(ByKey(kva))
+
+			// prepare files in advance and store the file pointers
+			encoders := []*os.File{}
+			renameMap := []string{}
+			for i := range reply.NReduce {
+				// mr-taskid-hash-[random]
+				bucketName := fmt.Sprintf("mr-%v-%v", reply.TaskId, i)
+				renameMap = append(renameMap, bucketName)
+				f, err := os.CreateTemp(irPath, bucketName+"-")
+				if err != nil {
+					log.Fatalf("Create bucket file %v failed: %v", bucketName, err)
+				}
+				// encoders[hash]
+				encoders = append(encoders, f)
+			}
+
+			for _, v := range kva {
+				hash := ihash(v.Key) % reply.NReduce
+				err := json.NewEncoder(encoders[hash]).Encode(&v)
+				if err != nil {
+					log.Fatalf("Failed to encode: %v", err)
+				}
+			}
+
+			// close and rename the mr-taskid-hash-[random] files
+			for i := range reply.NReduce {
+				originPath := encoders[i].Name()
+				encoders[i].Close()
+				// "./irtmp/mr-0-1-[random]", "./irtmp/mr-0-1"
+				err := os.Rename(originPath, irPath+"/"+renameMap[i])
+				if err != nil {
+					log.Fatal("rename failed")
+				}
+			}
+		case ReduceTask:
+			// todo
+			return
 		}
+
+		// 提交完成map或者reduce
+		CallCompleteTask(reply.TaskId)
+
 	}
 
-	// close and rename the mr-taskid-hash-[random] files
-	for i := range 10 {
-		originPath := encoders[i].Name()
-		encoders[i].Close()
-		err := os.Rename(originPath, irPath+"/"+renameMap[i])
-		if err != nil {
-			log.Fatal("rename failed")
-		}
-	}
-
-	CallCompleteTask(taskId)
 	// uncomment to send the Example RPC to the coordinator.
 	// CallExample()
 
@@ -122,18 +145,31 @@ func CallExample() {
 	}
 }
 
-func CallApplyTask() (int, string, int) {
-	args := GetTaskApplyArgs{}
-	reply := GetTaskApplyReply{}
+// Apply a task which can be map-task or reduce-task
+func CallApplyTask() GetTaskApplyReply {
+	for {
+		args := GetTaskApplyArgs{}
+		reply := GetTaskApplyReply{}
 
-	ok := call("Coordinator.AssignTask", &args, &reply)
-	if ok {
-		fmt.Printf("[Worker] Get taskId: %v\n", reply.TaskId)
-		return reply.TaskId, reply.Filename, reply.NReduce
-	} else {
-		fmt.Printf("call failed!\n")
+		ok := call("Coordinator.AssignTask", &args, &reply)
+		if ok {
+			switch reply.Status {
+			case Success:
+				fmt.Printf("[Worker] Get taskId: %v\n", reply.TaskId)
+				return reply
+			// case NoIdle:
+			// 	time.Sleep(5 * time.Second)
+			// 	return CallApplyTask()
+			case Clear:
+				// all tasks done
+				return reply
+			default:
+				log.Fatalln("Invalid reply status.")
+			}
+		} else {
+			log.Fatalln("CallApplyTask call failed!")
+		}
 	}
-	return -1, "", -1
 }
 
 func CallCompleteTask(taskId int) {
@@ -142,10 +178,10 @@ func CallCompleteTask(taskId int) {
 	args.TaskId = taskId
 
 	ok := call("Coordinator.CompleteTask", &args, &reply)
-	if ok {
+	if ok && reply.Success {
 		fmt.Printf("[Worker] Complete taskId: %v\n", taskId)
 	} else {
-		fmt.Printf("call failed!\n")
+		fmt.Printf("CallCompleteTask call failed!\n")
 	}
 }
 

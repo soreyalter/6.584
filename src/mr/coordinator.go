@@ -15,7 +15,9 @@ type TaskStatus int
 
 const (
 	Pending TaskStatus = iota
-	Running
+	Mapping
+	Mapped
+	Reducing
 	Finished
 )
 
@@ -23,8 +25,12 @@ func (s TaskStatus) String() string {
 	switch s {
 	case Pending:
 		return "Pending"
-	case Running:
+	case Mapping:
 		return "Running"
+	case Mapped:
+		return "Mapped"
+	case Reducing:
+		return "Reducing"
 	case Finished:
 		return "Finished"
 	default:
@@ -32,19 +38,28 @@ func (s TaskStatus) String() string {
 	}
 }
 
-type Task struct {
+type MetaTask struct {
 	filename string
 	status   TaskStatus
 }
 
+type TaskPhase int
+
+const (
+	MapPhase TaskPhase = iota
+	ReducePhase
+)
+
 type Coordinator struct {
 	// Your definitions here.
-	mu      sync.Mutex
-	total   int
-	dones   int
-	timeout time.Duration
-	taskMap map[int]*Task
-	nReduce int
+	mu          sync.Mutex
+	totalNum    int
+	finishedNum int
+	mappedNum   int
+	timeout     time.Duration
+	taskMap     map[int]*MetaTask
+	nReduce     int
+	phase       TaskPhase
 }
 
 // Your code here -- RPC handlers for the worker to call.
@@ -72,36 +87,90 @@ func (c *Coordinator) server(sockname string) {
 	go http.Serve(l, nil)
 }
 
+func (c *Coordinator) handleTaskTimeout(taskId int) {
+	// wait 10s
+	time.Sleep(c.timeout)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if task, ok := c.taskMap[taskId]; ok {
+		switch task.status {
+		case Mapped, Finished:
+			return
+		case Mapping:
+			task.status = Pending
+		case Reducing:
+			task.status = Mapped
+		default:
+			log.Fatalf("Invalid status: %v \n", task.status)
+		}
+	} else {
+		log.Fatalf("Cannot find taskId: %v \n", taskId)
+	}
+}
+
+// assign a task whose status is Pending or Mapped to a worker
 func (c *Coordinator) AssignTask(args *GetTaskApplyArgs, reply *GetTaskApplyReply) error {
 	fmt.Println("[Call Handler] Assigning Task...")
 	// lock
 	c.mu.Lock()
-	// make sure unlocked wherever the funcition returns or quit
 	defer c.mu.Unlock()
 
-	ok, id := c.findPendingTask()
-	// shift a task from c.pendings
-	if ok {
-		reply.TaskId = id
-		reply.Filename = c.taskMap[id].filename
-		reply.NReduce = c.nReduce
-		c.taskMap[id].status = Running
-	} else {
-		reply.ErrorStatus = NoIdle
-		return nil
-	}
-
-	// set a timer for each worker
-	go func() {
-		// wait 10s
-		time.Sleep(c.timeout)
-		c.mu.Lock()
-		defer c.mu.Unlock()
-		if task, ok := c.taskMap[id]; ok && task.status == Running {
-			// return to pending waiting for another worker
-			task.status = Pending
+	// check the phase
+	if c.phase == MapPhase && c.mappedNum == c.totalNum {
+		c.phase = ReducePhase
+		println("  All map-tasks done, checkout it out: ")
+		for i, f := range c.taskMap {
+			fmt.Printf("  %v, %v, %v\n", i, f.status, f.filename)
 		}
-	}()
+		// clear all tasks and build NReduce reduce-tasks
+		for k := range c.taskMap {
+			delete(c.taskMap, k)
+		}
+		for i := range c.nReduce {
+			reduceTask := &MetaTask{}
+			reduceTask.status = Mapped
+			c.taskMap[i] = reduceTask
+		}
+	}
+	var taskId int
+
+	switch c.phase {
+	case MapPhase:
+		if existPending, pendingTaskId := c.findPendingTask(); existPending {
+			taskId = pendingTaskId
+			reply.TaskId = taskId
+			reply.Filename = c.taskMap[taskId].filename
+			reply.NReduce = c.nReduce
+			reply.TotalNum = c.totalNum
+			// ** MapTask **
+			reply.Type = MapTask
+			c.taskMap[taskId].status = Mapping
+
+			// set a timer for each worker
+			go c.handleTaskTimeout(taskId)
+		} else {
+			reply.Status = NoIdle
+			fmt.Println("  No idle pending map-task")
+		}
+	case ReducePhase:
+		if existMapped, mappedTaskId := c.findMappedTask(); existMapped {
+			taskId = mappedTaskId
+			reply.TaskId = taskId
+			reply.Filename = c.taskMap[taskId].filename
+			reply.NReduce = c.nReduce
+			reply.TotalNum = c.totalNum
+			// ** ReduceTask **
+			reply.Type = ReduceTask
+			c.taskMap[taskId].status = Reducing
+
+			// set a timer for each worker
+			go c.handleTaskTimeout(taskId)
+		} else {
+			// no idle task for worker
+			reply.Status = NoIdle
+			fmt.Println("  No idle pending reduce-task")
+		}
+	}
 
 	for i, f := range c.taskMap {
 		fmt.Printf("  %v, %v, %v\n", i, f.status, f.filename)
@@ -112,19 +181,34 @@ func (c *Coordinator) AssignTask(args *GetTaskApplyArgs, reply *GetTaskApplyRepl
 
 func (c *Coordinator) CompleteTask(args *CompleteTaskRequest, reply *CompleteTaskReply) error {
 	fmt.Println("[Call Handler] Completing Task...")
-	taskId := args.TaskId
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	taskId := args.TaskId
 
-	if task, ok := c.taskMap[taskId]; ok && task.status == Running {
-		task.status = Finished
-		c.dones += 1
-		reply.Success = true
-	} else {
-		reply.Success = false
+	task, ok := c.taskMap[taskId]
+	// short-circuit
+	if !ok {
+		fmt.Printf("  Cannot find the taskId: %v\n", taskId)
+		return nil
 	}
 
-	fmt.Println("=== After Completed ===")
+	switch task.status {
+	case Mapping:
+		task.status = Mapped
+		reply.Success = true
+		c.mappedNum += 1
+		fmt.Printf("  Complete map-task successfully: %v \n", taskId)
+	case Reducing:
+		task.status = Finished
+		reply.Success = true
+		c.finishedNum += 1
+		fmt.Printf("  Complete reduce-task successfully: %v \n", taskId)
+	default:
+		reply.Success = false
+		fmt.Printf("  Complete task failed: %v", taskId)
+	}
+
+	fmt.Println("  === After Completed ===")
 
 	for i, f := range c.taskMap {
 		fmt.Printf("  %v, %v, %v\n", i, f.status, f.filename)
@@ -138,7 +222,7 @@ func (c *Coordinator) Done() bool {
 	ret := false
 
 	// Your code here.
-	if c.dones == c.total {
+	if c.finishedNum == c.totalNum {
 		ret = true
 	}
 	return ret
@@ -153,6 +237,15 @@ func (c *Coordinator) findPendingTask() (bool, int) {
 	return false, -1
 }
 
+func (c *Coordinator) findMappedTask() (bool, int) {
+	for id, input := range c.taskMap {
+		if input.status == Mapped {
+			return true, id
+		}
+	}
+	return false, -1
+}
+
 // create a Coordinator.
 // main/mrcoordinator.go calls this function.
 // nReduce is the number of reduce tasks to use.
@@ -160,15 +253,20 @@ func MakeCoordinator(sockname string, files []string, nReduce int) *Coordinator 
 	c := Coordinator{}
 
 	// Your code here.
-	c.total = len(files)
-	c.dones = 0
+	// numbers of tasks
+	c.totalNum = len(files)
+	c.finishedNum = 0
+	c.mappedNum = 0
+
+	// init meta data
 	c.timeout = 10 * time.Second
 	c.nReduce = nReduce
+	c.phase = MapPhase
 
 	// init task map
-	c.taskMap = make(map[int]*Task)
+	c.taskMap = make(map[int]*MetaTask)
 	for i, f := range files {
-		task := Task{f, Pending}
+		task := MetaTask{f, Pending}
 		c.taskMap[i] = &task
 	}
 

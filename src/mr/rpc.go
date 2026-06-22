@@ -24,19 +24,29 @@ type ExampleReply struct {
 type GetTaskApplyArgs struct {
 }
 
-type GetTaskError int
+type ApplyTaskStatus int
 
 const (
-	Clear GetTaskError = iota
+	Success ApplyTaskStatus = iota
+	Clear
 	NoIdle
-	Other
+)
+
+type TaskType int
+
+const (
+	MapTask TaskType = iota
+	ReduceTask
 )
 
 type GetTaskApplyReply struct {
-	TaskId      int
-	Filename    string
-	NReduce     int
-	ErrorStatus GetTaskError
+	TaskId   int
+	Type     TaskType
+	Filename string
+	// not used
+	NReduce  int
+	Status   ApplyTaskStatus
+	TotalNum int
 }
 
 type CompleteTaskRequest struct {
