@@ -95,6 +95,7 @@ func (c *Coordinator) handleTaskTimeout(taskId int) {
 	if task, ok := c.taskMap[taskId]; ok {
 		switch task.status {
 		case Mapped, Finished:
+			// done
 			return
 		case Mapping:
 			task.status = Pending
@@ -122,7 +123,8 @@ func (c *Coordinator) AssignTask(args *GetTaskApplyArgs, reply *GetTaskApplyRepl
 		for i, f := range c.taskMap {
 			fmt.Printf("  %v, %v, %v\n", i, f.status, f.filename)
 		}
-		// clear all tasks and build NReduce reduce-tasks
+
+		// clear all map-tasks and build NReduce reduce-tasks based on hash value
 		for k := range c.taskMap {
 			delete(c.taskMap, k)
 		}
@@ -131,6 +133,13 @@ func (c *Coordinator) AssignTask(args *GetTaskApplyArgs, reply *GetTaskApplyRepl
 			reduceTask.status = Mapped
 			c.taskMap[i] = reduceTask
 		}
+	} else if c.Done() {
+		fmt.Println("[Quit] All tasks done, check it out: ")
+		reply.Status = Clear
+		for i, f := range c.taskMap {
+			fmt.Printf("  %v, %v \n", i, f.status)
+		}
+		return nil
 	}
 	var taskId int
 
@@ -172,13 +181,14 @@ func (c *Coordinator) AssignTask(args *GetTaskApplyArgs, reply *GetTaskApplyRepl
 		}
 	}
 
-	for i, f := range c.taskMap {
-		fmt.Printf("  %v, %v, %v\n", i, f.status, f.filename)
-	}
+	// for i, f := range c.taskMap {
+	// 	fmt.Printf("  %v, %v, %v\n", i, f.status, f.filename)
+	// }
 
 	return nil
 }
 
+// Update the task status, to mapped if it is map-task, finished if reduce-task
 func (c *Coordinator) CompleteTask(args *CompleteTaskRequest, reply *CompleteTaskReply) error {
 	fmt.Println("[Call Handler] Completing Task...")
 	c.mu.Lock()
@@ -196,11 +206,13 @@ func (c *Coordinator) CompleteTask(args *CompleteTaskRequest, reply *CompleteTas
 	case Mapping:
 		task.status = Mapped
 		reply.Success = true
+		// ** update the counter **
 		c.mappedNum += 1
 		fmt.Printf("  Complete map-task successfully: %v \n", taskId)
 	case Reducing:
 		task.status = Finished
 		reply.Success = true
+		// ** update the counter **
 		c.finishedNum += 1
 		fmt.Printf("  Complete reduce-task successfully: %v \n", taskId)
 	default:
@@ -222,7 +234,7 @@ func (c *Coordinator) Done() bool {
 	ret := false
 
 	// Your code here.
-	if c.finishedNum == c.totalNum {
+	if c.phase == ReducePhase && c.finishedNum == c.nReduce {
 		ret = true
 	}
 	return ret

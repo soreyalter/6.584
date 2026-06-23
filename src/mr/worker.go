@@ -37,13 +37,14 @@ func Worker(
 
 	coordSockName = sockname
 	irPath := "./irtmp"
+	frPath := "./fr"
 
 	// Your worker implementation here.
 	for {
 		// Apply a task
 		reply := CallApplyTask()
 		if reply.Status == Clear {
-			fmt.Println("All tasks done.")
+			fmt.Println("[Quit] All tasks done.")
 			return
 		} else if reply.Status == NoIdle {
 			println("[Waiting] No idle tasks")
@@ -73,6 +74,9 @@ func Worker(
 			// prepare files in advance and store the file pointers
 			encoders := []*os.File{}
 			renameMap := []string{}
+
+			// ! temp files are necessary, because the coordinator would
+			// ! re-assign the same task to a another worker if timeout.
 			for i := range reply.NReduce {
 				// mr-taskid-hash-[random]
 				bucketName := fmt.Sprintf("mr-%v-%v", reply.TaskId, i)
@@ -93,6 +97,9 @@ func Worker(
 				}
 			}
 
+			// ! Rename the temp files as the result after writing all lines,
+			// ! using the ** atomic feature ** of os.Rename().
+			// ! The slowest worker will make the final result file.
 			// close and rename the mr-taskid-hash-[random] files
 			for i := range reply.NReduce {
 				originPath := encoders[i].Name()
@@ -100,49 +107,69 @@ func Worker(
 				// "./irtmp/mr-0-1-[random]", "./irtmp/mr-0-1"
 				err := os.Rename(originPath, irPath+"/"+renameMap[i])
 				if err != nil {
-					log.Fatal("rename failed")
+					log.Fatalln("rename failed")
 				}
 			}
 		case ReduceTask:
-			// todo
-			return
-		}
+			println("=== reduce task ===")
+			kvMap := make(map[string][]string)
 
+			for i := range reply.TotalNum {
+				// in phase reduce, taskId means hash-value of phase map
+				fPath := fmt.Sprintf("%v/mr-%v-%v", irPath, i, reply.TaskId)
+				fmt.Printf("  [Reduce] task %v: %v \n", reply.TaskId, fPath)
+
+				file, err := os.Open(fPath)
+				if err != nil {
+					// some files of hash may be not generated
+					continue
+				}
+
+				// read from stream, one line per Decode()
+				dec := json.NewDecoder(file)
+				for {
+					var kvLine KeyValue
+					if err := dec.Decode(&kvLine); err != nil {
+						// read until io.EOF
+						break
+					}
+					// "apple" -> ["1", "1", "1"]
+					kvMap[kvLine.Key] = append(kvMap[kvLine.Key], kvLine.Value)
+				}
+				file.Close()
+			}
+
+			// sort the key
+			var sortedKey []string
+			for k := range kvMap {
+				sortedKey = append(sortedKey, k)
+			}
+			sort.Strings(sortedKey)
+
+			// temp file for final result
+			oFilename := fmt.Sprintf("mr-out-%v", reply.TaskId)
+			fr, err := os.CreateTemp(frPath, oFilename+"-")
+			if err != nil {
+				log.Fatalf("Cannot create tmp file %v: %v \n", fr.Name(), err)
+			}
+			defer fr.Close()
+
+			// write the final result
+			for _, k := range sortedKey {
+				output := reducef(k, kvMap[k])
+				fmt.Fprintf(fr, "%v %v\n", k, output)
+			}
+			// rename the temp file
+			e1 := os.Rename(fr.Name(), frPath+"/"+oFilename)
+			if e1 != nil {
+				log.Fatalln("rename failed.")
+			}
+		}
 		// 提交完成map或者reduce
 		CallCompleteTask(reply.TaskId)
 
 	}
 
-	// uncomment to send the Example RPC to the coordinator.
-	// CallExample()
-
-}
-
-// example function to show how to make an RPC call to the coordinator.
-//
-// the RPC argument and reply types are defined in rpc.go.
-func CallExample() {
-
-	// declare an argument structure.
-	args := ExampleArgs{}
-
-	// fill in the argument(s).
-	args.X = 99
-
-	// declare a reply structure.
-	reply := ExampleReply{}
-
-	// send the RPC request, wait for the reply.
-	// the "Coordinator.Example" tells the
-	// receiving server that we'd like to call
-	// the Example() method of struct Coordinator.
-	ok := call("Coordinator.Example", &args, &reply)
-	if ok {
-		// reply.Y should be 100.
-		fmt.Printf("reply.Y %v\n", reply.Y)
-	} else {
-		fmt.Printf("call failed!\n")
-	}
 }
 
 // Apply a task which can be map-task or reduce-task
@@ -155,12 +182,12 @@ func CallApplyTask() GetTaskApplyReply {
 		if ok {
 			switch reply.Status {
 			case Success:
-				fmt.Printf("[Worker] Get taskId: %v\n", reply.TaskId)
+				fmt.Printf("[Worker] Get %v taskId: %v \n", reply.Type, reply.TaskId)
 				return reply
 			// case NoIdle:
 			// 	time.Sleep(5 * time.Second)
 			// 	return CallApplyTask()
-			case Clear:
+			case Clear, NoIdle:
 				// all tasks done
 				return reply
 			default:
