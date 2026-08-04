@@ -9,17 +9,23 @@ package main
 // Please do not change this file.
 //
 
-import "6.5840/mr"
-import "time"
-import "os"
-import "fmt"
+import (
+	"fmt"
+	"log"
+	"os"
+	"time"
+
+	"6.5840/mr"
+)
 
 func main() {
+	log.SetFlags(log.Ldate | log.Ltime | log.Lshortfile)
 	if len(os.Args) < 3 {
 		fmt.Fprintf(os.Stderr, "Usage: mrcoordinator sockname inputfiles...\n")
 		os.Exit(1)
 	}
 
+	// go run mrcoordinator.go sock123 pg-*.txt
 	m := mr.MakeCoordinator(os.Args[1], os.Args[2:], 10)
 	for m.Done() == false {
 		time.Sleep(time.Second)
