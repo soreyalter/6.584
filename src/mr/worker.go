@@ -166,7 +166,7 @@ func Worker(
 			}
 		}
 		// 提交完成map或者reduce
-		CallCompleteTask(reply.TaskId)
+		CallCompleteTask(reply.TaskId, reply.Type)
 
 	}
 
@@ -199,16 +199,20 @@ func CallApplyTask() GetTaskApplyReply {
 	}
 }
 
-func CallCompleteTask(taskId int) {
+func CallCompleteTask(taskId int, taskType TaskType) {
 	args := CompleteTaskRequest{}
 	reply := CompleteTaskReply{}
 	args.TaskId = taskId
+	args.Type = taskType
 
 	ok := call("Coordinator.CompleteTask", &args, &reply)
 	if ok && reply.Success {
 		fmt.Printf("[Worker] Complete taskId: %v\n", taskId)
+	} else if reply.RepeatComplete {
+		fmt.Printf("[CallCompleteTask] This task was completed already! \n")
 	} else {
 		fmt.Printf("CallCompleteTask call failed!\n")
+
 	}
 }
 

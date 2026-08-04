@@ -51,8 +51,10 @@ type GetTaskApplyReply struct {
 
 type CompleteTaskRequest struct {
 	TaskId int
+	Type   TaskType
 }
 
 type CompleteTaskReply struct {
-	Success bool
+	Success        bool
+	RepeatComplete bool
 }

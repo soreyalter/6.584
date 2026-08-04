@@ -87,11 +87,15 @@ func (c *Coordinator) server(sockname string) {
 	go http.Serve(l, nil)
 }
 
-func (c *Coordinator) handleTaskTimeout(taskId int) {
+func (c *Coordinator) handleTaskTimeout(taskId int, taskType TaskType) {
 	// wait 10s
 	time.Sleep(c.timeout)
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if (taskType == MapTask && c.phase != MapPhase) ||
+		(taskType == ReduceTask && c.phase != ReducePhase) {
+		return
+	}
 	if task, ok := c.taskMap[taskId]; ok {
 		switch task.status {
 		case Mapped, Finished:
@@ -156,7 +160,7 @@ func (c *Coordinator) AssignTask(args *GetTaskApplyArgs, reply *GetTaskApplyRepl
 			c.taskMap[taskId].status = Mapping
 
 			// set a timer for each worker
-			go c.handleTaskTimeout(taskId)
+			go c.handleTaskTimeout(taskId, MapTask)
 		} else {
 			reply.Status = NoIdle
 			fmt.Println("  No idle pending map-task")
@@ -173,7 +177,7 @@ func (c *Coordinator) AssignTask(args *GetTaskApplyArgs, reply *GetTaskApplyRepl
 			c.taskMap[taskId].status = Reducing
 
 			// set a timer for each worker
-			go c.handleTaskTimeout(taskId)
+			go c.handleTaskTimeout(taskId, ReduceTask)
 		} else {
 			// no idle task for worker
 			reply.Status = NoIdle
@@ -202,22 +206,49 @@ func (c *Coordinator) CompleteTask(args *CompleteTaskRequest, reply *CompleteTas
 		return nil
 	}
 
-	switch task.status {
-	case Mapping:
-		task.status = Mapped
-		reply.Success = true
-		// ** update the counter **
-		c.mappedNum += 1
-		fmt.Printf("  Complete map-task successfully: %v \n", taskId)
-	case Reducing:
-		task.status = Finished
-		reply.Success = true
-		// ** update the counter **
-		c.finishedNum += 1
-		fmt.Printf("  Complete reduce-task successfully: %v \n", taskId)
+	switch args.Type {
+	case MapTask:
+		if c.phase != MapPhase {
+			reply.Success = false
+			return nil
+		}
+		switch task.status {
+		case Mapping:
+			task.status = Mapped
+			reply.Success = true
+			// ** update the counter **
+			c.mappedNum += 1
+			fmt.Printf("  Complete map-task successfully: %v \n", taskId)
+		case Mapped:
+			reply.Success = false
+			reply.RepeatComplete = true
+		default:
+			// ! Don't count twice if a task was completed already
+			reply.Success = false
+			fmt.Printf("  Complete task failed: %v", taskId)
+		}
+	case ReduceTask:
+		if c.phase != ReducePhase {
+			reply.Success = false
+			return nil
+		}
+		switch task.status {
+		case Reducing:
+			task.status = Finished
+			reply.Success = true
+			// ** update the counter **
+			c.finishedNum += 1
+			fmt.Printf("  Complete reduce-task successfully: %v \n", taskId)
+		case Finished:
+			reply.Success = false
+			reply.RepeatComplete = true
+		default:
+			// ! Don't count twice if a task was completed already
+			reply.Success = false
+			fmt.Printf("  Complete task failed: %v", taskId)
+		}
 	default:
 		reply.Success = false
-		fmt.Printf("  Complete task failed: %v", taskId)
 	}
 
 	fmt.Println("  === After Completed ===")
