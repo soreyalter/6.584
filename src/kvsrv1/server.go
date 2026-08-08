@@ -6,7 +6,7 @@ import (
 
 	"6.5840/kvsrv1/rpc"
 	"6.5840/labrpc"
-	"6.5840/tester1"
+	tester "6.5840/tester1"
 )
 
 const Debug = false
@@ -18,15 +18,20 @@ func DPrintf(format string, a ...interface{}) (n int, err error) {
 	return
 }
 
+type ValueAndVersion struct {
+	version rpc.Tversion
+	value   string
+}
 
 type KVServer struct {
-	mu sync.Mutex
-
+	mu    sync.Mutex
+	kvmap map[string]ValueAndVersion
 	// Your definitions here.
 }
 
 func MakeKVServer() *KVServer {
 	kv := &KVServer{}
+	kv.kvmap = make(map[string]ValueAndVersion)
 	// Your code here.
 	return kv
 }
@@ -35,6 +40,16 @@ func MakeKVServer() *KVServer {
 // exists. Otherwise, Get returns ErrNoKey.
 func (kv *KVServer) Get(args *rpc.GetArgs, reply *rpc.GetReply) {
 	// Your code here.
+	kv.mu.Lock()
+	defer kv.mu.Unlock()
+	v, ok := kv.kvmap[args.Key]
+	if ok {
+		reply.Value = v.value
+		reply.Err = rpc.OK
+		reply.Version = v.version
+	} else {
+		reply.Err = rpc.ErrNoKey
+	}
 }
 
 // Update the value for a key if args.Version matches the version of
@@ -43,9 +58,32 @@ func (kv *KVServer) Get(args *rpc.GetArgs, reply *rpc.GetReply) {
 // args.Version is 0, and returns ErrNoKey otherwise.
 func (kv *KVServer) Put(args *rpc.PutArgs, reply *rpc.PutReply) {
 	// Your code here.
+	kv.mu.Lock()
+	defer kv.mu.Unlock()
+	old_vv, ok := kv.kvmap[args.Key]
+
+	if !ok && args.Version == 0 {
+		kv.kvmap[args.Key] = ValueAndVersion{
+			value:   args.Value,
+			version: rpc.Tversion(1),
+		}
+		reply.Err = rpc.OK
+		return
+	}
+	if ok && old_vv.version == args.Version {
+		// kv exists && versions match
+		vv := ValueAndVersion{
+			value:   args.Value,
+			version: args.Version + 1,
+		}
+		kv.kvmap[args.Key] = vv
+		reply.Err = rpc.OK
+	} else if ok {
+		reply.Err = rpc.ErrVersion
+	} else {
+		reply.Err = rpc.ErrNoKey
+	}
 }
-
-
 
 // You can ignore all arguments; they are for replicated KVservers
 func StartKVServer(tc *tester.TesterClnt, ends []*labrpc.ClientEnd, gid tester.Tgid, srv int, persister *tester.Persister) []any {
