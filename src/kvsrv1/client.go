@@ -1,6 +1,8 @@
 package kvsrv
 
 import (
+	"time"
+
 	"6.5840/kvsrv1/rpc"
 	kvtest "6.5840/kvtest1"
 	tester "6.5840/tester1"
@@ -29,22 +31,27 @@ func MakeClerk(clnt *tester.Clnt, server string) kvtest.IKVClerk {
 // arguments. Additionally, reply must be passed as a pointer.
 func (ck *Clerk) Get(key string) (string, rpc.Tversion, rpc.Err) {
 	// You will have to modify this function.
-	args := rpc.GetArgs{}
-	args.Key = key
-	reply := rpc.GetReply{}
-	ok := ck.clnt.Call(ck.server, "KVServer.Get", &args, &reply)
-	if !ok {
-		return "", 0, rpc.ErrNoKey
+	args := rpc.GetArgs{
+		Key: key,
 	}
-	return reply.Value, reply.Version, reply.Err
+	reply := rpc.GetReply{}
+	for {
+		ok := ck.clnt.Call(ck.server, "KVServer.Get", &args, &reply)
+		if ok {
+			return reply.Value, reply.Version, reply.Err
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
 }
 
 // Put updates key with value only if the version in the
-// request matches the version of the key at the server.  If the
-// versions numbers don't match, the server should return
+// request matches the version of the key at the server.
+// If the versions numbers don't match, the server should return
 // ErrVersion.  If Put receives an ErrVersion on its first RPC, Put
 // should return ErrVersion, since the Put was definitely not
-// performed at the server. If the server returns ErrVersion on a
+// performed at the server.
+// If the server returns ErrVersion on a
 // resend RPC, then Put must return ErrMaybe to the application, since
 // its earlier RPC might have been processed by the server successfully
 // but the response was lost, and the Clerk doesn't know if
@@ -66,7 +73,21 @@ func (ck *Clerk) Put(key, value string, version rpc.Tversion) rpc.Err {
 	reply := rpc.PutReply{}
 	ok := ck.clnt.Call(ck.server, "KVServer.Put", &args, &reply)
 	if ok {
+		// initial call replied with ErrVersion
+		// application will handle this case
 		return reply.Err
 	}
-	return rpc.ErrNoKey
+	// re-send if not ok
+	for {
+		ok := ck.clnt.Call(ck.server, "KVServer.Put", &args, &reply)
+		if ok {
+			switch reply.Err {
+			case rpc.OK, rpc.ErrNoKey:
+				return reply.Err
+			case rpc.ErrVersion:
+				return rpc.ErrMaybe
+			}
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 }
