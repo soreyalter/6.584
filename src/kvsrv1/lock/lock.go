@@ -34,16 +34,51 @@ func MakeLock(ck kvtest.IKVClerk, lockname string) *Lock {
 	return lk
 }
 
+type getResultType struct {
+	val string
+	ver rpc.Tversion
+	err rpc.Err
+}
+
+func (lk *Lock) waitGet() getResultType {
+	c := make(chan getResultType)
+	go func() {
+		val, ver, err := lk.ck.Get(lk.name)
+		c <- getResultType{
+			val: val,
+			ver: ver,
+			err: err,
+		}
+	}()
+	res := <-c
+	return res
+}
+
+func (lk *Lock) waitPut(value string, version rpc.Tversion) rpc.Err {
+	c := make(chan rpc.Err)
+	go func() {
+		c <- lk.ck.Put(lk.name, value, version)
+	}()
+	res := <-c
+	return res
+}
+
 func (lk *Lock) Acquire() {
 	// Your code here
 	for {
-		value, ver, err := lk.ck.Get(lk.name)
-		// 还没有锁 或者 已经有了这个锁并且没有人在用这个锁
-		if err == rpc.ErrNoKey || value == "" {
-			// 这里依赖 Get 在 NoKey 情况下返回的 ver 要是0，因为 Put 新建要求版本号是 0
-			putErr := lk.ck.Put(lk.name, lk.id, ver)
-			if putErr == rpc.OK {
+		res := lk.waitGet()
+		// the lock does not exist or is free
+		if res.err == rpc.ErrNoKey || res.val == "" {
+			// Get returns value="" version=0 when no key, and is compatible with Put
+			putErr := lk.waitPut(lk.id, res.ver)
+			switch putErr {
+			case rpc.OK:
 				return
+			case rpc.ErrMaybe:
+				maybe := lk.waitGet()
+				if maybe.err == rpc.OK && maybe.val == lk.id {
+					return
+				}
 			}
 		}
 		time.Sleep(10 * time.Millisecond)
@@ -53,11 +88,19 @@ func (lk *Lock) Acquire() {
 func (lk *Lock) Release() {
 	// Your code here
 	for {
-		value, ver, err := lk.ck.Get(lk.name)
-		if err == rpc.OK && value == lk.id {
-			putErr := lk.ck.Put(lk.name, "", ver)
-			if putErr == rpc.OK {
+		getres := lk.waitGet()
+
+		// make sure the lock is yours
+		if getres.err == rpc.OK && getres.val == lk.id {
+			puterr := lk.waitPut("", getres.ver)
+			switch puterr {
+			case rpc.OK:
 				return
+			case rpc.ErrMaybe:
+				maybe := lk.waitGet()
+				if maybe.err == rpc.OK && maybe.val != lk.id {
+					return
+				}
 			}
 		} else {
 			return
